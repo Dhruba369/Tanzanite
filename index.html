@@ -2414,7 +2414,7 @@ function paint(){
   else if(state==="off"){t="Back up your progress to Google Drive so it is never lost.";b="Connect";}
   else if(state==="sync"){t=note||"Syncing with Drive...";b="";o=true;}
   else if(state==="on"){t=(note||"Saved to Drive.")+(lget(HINT)?" Account: "+lget(HINT):"");b="Sync now";o=true;}
-  else if(state==="auth"){t="Drive sync is paused"+(unsaved()?" and your latest changes are not saved":"")+". Sign in again to continue.";b="Reconnect";o=true;}
+  else if(state==="auth"){t=unsaved()?"Drive backup is paused and your latest changes are not saved yet. Tap Reconnect.":"Drive backup will reconnect the next time you tap or click.";b="Reconnect";o=true;}
   else if(state==="error"){t="Drive problem: "+note;b="Retry";o=true;}
   tT.textContent=t;tB.textContent=b;tB.hidden=!b;tO.hidden=!o;tS.hidden=!(state==="on"||state==="auth"||state==="error");
 }
@@ -2529,13 +2529,15 @@ function sync(prompt,fromClick){
 }
 function push(){
   if(busy||state==="off"||!configured())return;
+  /* silent save: only ever uses a token we already have. No token = pause quietly, never open Google's popup */
+  if(!(tok&&Date.now()<tokExp-60000)){state="auth";paint();nudgeCheck();return;}
   busy=true;state="sync";note="Saving to Drive...";paint();
-  getToken("none").then(function(){return find();}).then(function(){return upload();}).then(function(){ok();}).catch(fail);
+  find().then(function(){return upload();}).then(function(){ok();}).catch(fail);
 }
 function touch(){
   lset(TSK,Date.now());
   clearTimeout(nTimer);nTimer=setTimeout(nudgeCheck,2500);
-  if(state==="off"||!configured())return;
+  if(state==="off"||state==="auth"||!configured())return;
   clearTimeout(timer);timer=setTimeout(function(){if(busy){timer=setTimeout(push,2000);}else push();},4000);
 }
 
@@ -2563,7 +2565,15 @@ nL.addEventListener("click",function(){if(nKind==="connect")lset(SNZ,Date.now()+
 nN.addEventListener("click",function(){lset(NEVER,"1");nclose();});
 setTimeout(function(){if(state==="auth"||state==="error")nudgeCheck();},6500);
 mount();
-if(configured()&&lget(FLAG)==="1"){state="sync";note="Checking Drive...";paint();sync("none");}
+var lastRenew=0;
+function renewOnGesture(e){
+  if(state!=="auth"||busy||lget(FLAG)!=="1"||!configured())return;
+  if(e&&e.target&&((box.contains(e.target))||(nz.contains(e.target))))return;
+  var n=Date.now();if(n-lastRenew<180000)return;lastRenew=n;
+  sync("none");
+}
+["pointerdown","keydown"].forEach(function(ev){document.addEventListener(ev,renewOnGesture,{passive:true});});
+if(configured()&&lget(FLAG)==="1"){state="auth";paint();}
 else paint();
 })();
 </script>
