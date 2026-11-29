@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>(function(){try{if(window.parent===window)return;var p=new URLSearchParams(location.hash.slice(1)),st=p.get("state")||"";if(st.indexOf("tzauth_")!==0)return;parent.postMessage({tzauth:st,token:p.get("access_token"),exp:Number(p.get("expires_in"))||3600,error:p.get("error")},location.origin);try{window.stop();}catch(e){}document.documentElement.innerHTML="";}catch(e){}})();</script>
 <meta charset="utf-8">
 <meta name="author" content="Alvi Hossain Dhruba">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -2373,6 +2374,7 @@ try{tmRender();}catch(e){}
 </script>
 <script>
 ;(function(){
+if(window.parent!==window&&/state=tzauth_/.test(location.hash))return;
 /* ===== Google Drive backup (stores one hidden file in the app's own Drive folder) ===== */
 var CLIENT_ID="383296366488-3tt4167de9ra0f2eau1uvt1sqnoprr4r.apps.googleusercontent.com";
 var SCOPE="https://www.googleapis.com/auth/drive.appdata";
@@ -2414,7 +2416,7 @@ function paint(){
   else if(state==="off"){t="Back up your progress to Google Drive so it is never lost.";b="Connect";}
   else if(state==="sync"){t=note||"Syncing with Drive...";b="";o=true;}
   else if(state==="on"){t=(note||"Saved to Drive.")+(lget(HINT)?" Account: "+lget(HINT):"");b="Sync now";o=true;}
-  else if(state==="auth"){t=unsaved()?"Drive backup is paused and your latest changes are not saved yet. Tap Reconnect.":"Drive backup will reconnect the next time you tap or click.";b="Reconnect";o=true;}
+  else if(state==="auth"){t=unsaved()?"Drive backup is paused and your latest changes are not saved yet. Retrying quietly, or tap Reconnect.":"Drive backup is paused. Retrying quietly, or tap Reconnect.";b="Reconnect";o=true;}
   else if(state==="error"){t="Drive problem: "+note;b="Retry";o=true;}
   tT.textContent=t;tB.textContent=b;tB.hidden=!b;tO.hidden=!o;tS.hidden=!(state==="on"||state==="auth"||state==="error");
 }
@@ -2435,14 +2437,55 @@ function loadGis(){
 function getToken(prompt){
   return new Promise(function(res,rej){
     if(tok&&Date.now()<tokExp-60000)return res(tok);
+    if(prompt==="none")return silentToken().then(res,rej);
     loadGis().then(function(){
       if(!tc)tc=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,
         callback:function(r){if(tc._cb)tc._cb(r);},error_callback:function(e){if(tc._er)tc._er(e);}});
       var done=false,to=setTimeout(function(){if(!done){done=true;rej(new Error("auth"));}},20000);
-      tc._cb=function(r){if(done)return;done=true;clearTimeout(to);if(r&&r.access_token){tok=r.access_token;tokExp=Date.now()+(r.expires_in||3600)*1000;learn();res(tok);}else rej(new Error("auth"));};
+      tc._cb=function(r){if(done)return;done=true;clearTimeout(to);if(r&&r.access_token){tok=r.access_token;tokExp=Date.now()+(r.expires_in||3600)*1000;learn();sched();res(tok);}else rej(new Error("auth"));};
       tc._er=function(){if(done)return;done=true;clearTimeout(to);rej(new Error("auth"));};
       var ov={prompt:prompt},hh=lget(HINT);if(hh&&prompt!=="select_account")ov.hint=hh;tc.requestAccessToken(ov);
     },rej);
+  });
+}
+
+/* ---- silent token renewal (hidden frame, no popup) ---- */
+var REDIR=location.origin+location.pathname,rt=null,blockUntil=0;
+try{console.info("Tanzanite Drive sync: add this to Authorized redirect URIs in Google Cloud ->",REDIR);}catch(e){}
+function sched(){
+  clearTimeout(rt);
+  var d=Math.max(30000,tokExp-Date.now()-300000);
+  rt=setTimeout(function(){if(!busy)silentToken().catch(function(){});else sched();},d);
+}
+function silentToken(){
+  return new Promise(function(res,rej){
+    var hh=lget(HINT);
+    if(!hh||location.protocol.indexOf("http")!==0||Date.now()<blockUntil)return rej(new Error("auth"));
+    var st="tzauth_"+Math.random().toString(36).slice(2),fr=document.createElement("iframe"),done=false,to;
+    fr.style.cssText="position:absolute;width:0;height:0;border:0;visibility:hidden";
+    fr.setAttribute("aria-hidden","true");fr.tabIndex=-1;
+    function fin(ok,v){
+      if(done)return;done=true;clearTimeout(to);window.removeEventListener("message",onMsg);
+      try{fr.remove();}catch(e){}
+      if(ok){tok=v.token;tokExp=Date.now()+(v.exp||3600)*1000;blockUntil=0;learn();sched();res(tok);}
+      else{blockUntil=Date.now()+45000;rej(new Error("auth"));}
+    }
+    function onMsg(e){
+      if(e.origin!==location.origin||!e.data||e.data.tzauth!==st)return;
+      if(e.data.token)fin(true,e.data);else fin(false);
+    }
+    window.addEventListener("message",onMsg);
+    to=setTimeout(function(){fin(false);},10000);
+    fr.src="https://accounts.google.com/o/oauth2/v2/auth?"+[
+      "client_id="+encodeURIComponent(CLIENT_ID),
+      "redirect_uri="+encodeURIComponent(REDIR),
+      "response_type=token",
+      "scope="+encodeURIComponent(SCOPE),
+      "prompt=none",
+      "login_hint="+encodeURIComponent(hh),
+      "include_granted_scopes=true",
+      "state="+st].join("&");
+    document.body.appendChild(fr);
   });
 }
 
@@ -2529,10 +2572,8 @@ function sync(prompt,fromClick){
 }
 function push(){
   if(busy||state==="off"||!configured())return;
-  /* silent save: only ever uses a token we already have. No token = pause quietly, never open Google's popup */
-  if(!(tok&&Date.now()<tokExp-60000)){state="auth";paint();nudgeCheck();return;}
   busy=true;state="sync";note="Saving to Drive...";paint();
-  find().then(function(){return upload();}).then(function(){ok();}).catch(fail);
+  getToken("none").then(function(){return find();}).then(function(){return upload();}).then(function(){ok();}).catch(fail);
 }
 function touch(){
   lset(TSK,Date.now());
@@ -2564,16 +2605,11 @@ nY.addEventListener("click",function(){nclose();busy=false;sync(pr(),true);});
 nL.addEventListener("click",function(){if(nKind==="connect")lset(SNZ,Date.now()+6*3600*1000);nclose();});
 nN.addEventListener("click",function(){lset(NEVER,"1");nclose();});
 setTimeout(function(){if(state==="auth"||state==="error")nudgeCheck();},6500);
+function quietRetry(){if(state==="auth"&&!busy&&configured()&&lget(FLAG)==="1"&&document.visibilityState==="visible")sync("none");}
+setInterval(quietRetry,90000);
+document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")setTimeout(quietRetry,500);});
 mount();
-var lastRenew=0;
-function renewOnGesture(e){
-  if(state!=="auth"||busy||lget(FLAG)!=="1"||!configured())return;
-  if(e&&e.target&&((box.contains(e.target))||(nz.contains(e.target))))return;
-  var n=Date.now();if(n-lastRenew<180000)return;lastRenew=n;
-  sync("none");
-}
-["pointerdown","keydown"].forEach(function(ev){document.addEventListener(ev,renewOnGesture,{passive:true});});
-if(configured()&&lget(FLAG)==="1"){state="auth";paint();}
+if(configured()&&lget(FLAG)==="1"){state="sync";note="Checking Drive...";paint();sync("none");}
 else paint();
 })();
 </script>
